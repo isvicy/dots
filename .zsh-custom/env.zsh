@@ -57,6 +57,7 @@ export DISABLE_TELEMETRY=1
 export DO_NOT_TRACK=1
 export DISABLE_GROWTHBOOK=1
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+export T3CODE_TELEMETRY_ENABLED=false # T3 Code desktop reads this via login-shell capture; restart app to apply
 
 export AGENT_BROWSER_IDLE_TIMEOUT_MS=600000
 export AGENT_BROWSER_DEFAULT_TIMEOUT=60000
