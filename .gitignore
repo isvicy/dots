@@ -10,7 +10,10 @@
 # python bytecode
 **/__pycache__/
 
-/.pi/
+/.pi/*
+!/.pi/agent/
+/.pi/agent/*
+!/.pi/agent/AGENTS.md
 
 # paid fonts: licensed for personal use only, kept out of this public repo
 /.local/share/fonts/Comic Code/
