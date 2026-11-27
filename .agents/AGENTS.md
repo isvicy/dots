@@ -17,6 +17,23 @@
 - **Chinese writing**: When writing Chinese documents, reports, tables, or MR/PR descriptions, load the `zh-writing`
   skill first.
 
+## Browser Automation
+
+- **macOS GUI**: Use ego lite through `ego-browser` by default. Give each agent/task one TaskSpace and reuse it;
+  TaskSpaces share the browser profile and authentication state.
+- **Dev servers**: Use `agent-browser` with the existing Chrome over CDP. Pass `--cdp 9222` on every command and do not
+  enable auto-connect alongside it. Keep using the same Chrome so authentication and profile state stay shared. Never
+  use `share-chrome-profiles`, copy a Chrome profile, or launch a separate browser/profile for agent work.
+- **Session identity**: Never use the default session. On Linux, `.zshenv` derives `AGENT_BROWSER_SESSION` from
+  `HERDR_PANE_ID` and enables `AGENT_BROWSER_PIN_TAB=1`. Preserve these values; do not overwrite them with the generic
+  `agent-browser session id --scope worktree --prefix task` example from the core skill. Outside Herdr, set a stable
+  session ID unique to the agent/task before the first command.
+- **Shared-browser behavior**: Reuse the session and its pinned tab for every command. Do not pass `--no-pin-tab`,
+  switch or close other sessions' tabs, run `close --all`, or load separate `--state`/`--restore` auth state. On
+  `tab_gone`, recover with `tab new <url>` in the same session instead of adopting an active tab.
+- **Shared-state changes**: Ordinary browsing can run concurrently. Serialize or ask before logout, account switching,
+  cookie clearing, browser-wide settings, or raw Browser/Target CDP operations.
+
 ## Communication
 
 - Keep responses focused and concise; skip non-essential context, keep examples minimal, and keep caveats short.
