@@ -3,5 +3,9 @@
 [user]
 	name = isvicy
 	email = isregistermail@gmail.com
+[pull]
+	rebase = true
+[push]
+	autoSetupRemote = true
 [includeIf "gitdir:~/repos/work/"]
 	path = ~/.work.gitconfig
