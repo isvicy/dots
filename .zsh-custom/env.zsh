@@ -1,10 +1,9 @@
 export PAGER=less                      # Use 'less' as the default pager for viewing long outputs
-export EDITOR='nvim'                   # Set Neovim as the default text editor
 export MD_HEADING_BG=transparent       # neobean markdown heading style
 export SYSTEMD_LESS=${LESS}S           # Configure 'less' for systemd logs to fold long lines
 export MANOPT=--no-hyphenation         # Display man pages without hyphenation for better readability
-export XDG_CONFIG_HOME="$HOME/.config" # Set the base directory for user-specific configuration files
 
+# Re-assert user bin priority after init.zsh prepends Nix system profiles
 export PATH="${HOME}/.local/bin":${PATH}    # add local path for current user
 export PATH="${HOME}/.npm-global/bin:$PATH" # add npm global bin path, remeber do: npm set prefix ~/.npm-global
 export PATH="${HOME}/.kimi-code/bin:$PATH"  # kimi code don't add itself in .local/bin
@@ -45,19 +44,10 @@ export SHELL=$(which zsh)
 export GPG_TTY=$TTY
 
 [[ -s /etc/profiles/per-user/$USER/etc/profile.d/hm-session-vars.sh ]] && source /etc/profiles/per-user/"$USER"/etc/profile.d/hm-session-vars.sh || true
+[[ -s "$HOME/.nix-profile/etc/profile.d/hm-session-vars.sh" ]] && source "$HOME/.nix-profile/etc/profile.d/hm-session-vars.sh" || true
 
 # enable claude code full screen render mode by default
 export CLAUDE_CODE_NO_FLICKER=1
 
 # default Opus reasoning effort to max (only persistable via env var)
 # export CLAUDE_CODE_EFFORT_LEVEL=max
-
-# Claude Code privacy: disable telemetry, feature flags, and nonessential traffic
-export DISABLE_TELEMETRY=1
-export DO_NOT_TRACK=1
-export DISABLE_GROWTHBOOK=1
-export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-export T3CODE_TELEMETRY_ENABLED=false # T3 Code desktop reads this via login-shell capture; restart app to apply
-
-export AGENT_BROWSER_IDLE_TIMEOUT_MS=600000
-export AGENT_BROWSER_DEFAULT_TIMEOUT=60000
