@@ -15,11 +15,16 @@ export DISABLE_GROWTHBOOK=1
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 export T3CODE_TELEMETRY_ENABLED=false # T3 Code desktop reads this via login-shell capture; restart app to apply
 
-# Homebrew (macOS)
+# Homebrew (macOS) — placed after Nix profiles so brew transitive deps
+# (python, ffmpeg, openssl, etc.) don't shadow Nix-managed CLIs, while still
+# outranking /usr/bin.
 [ -d /opt/homebrew/bin ] && path=(/opt/homebrew/bin /opt/homebrew/sbin $path)
 
-# home-manager standalone profile (plain Linux)
-[ -d "$HOME/.nix-profile/bin" ] && path=("$HOME/.nix-profile/bin" $path)
+# Nix profiles (nix-darwin + standalone Linux home-manager) — outrank Homebrew
+for _nix_bin in /nix/var/nix/profiles/default/bin /run/current-system/sw/bin "/etc/profiles/per-user/$USER/bin" "$HOME/.nix-profile/bin"; do
+    [ -d "$_nix_bin" ] && path=("$_nix_bin" $path)
+done
+unset _nix_bin
 
 # user toolchain: local bins + cargo + proto (proto must outrank nix-profile so
 # .prototools version pins apply)
