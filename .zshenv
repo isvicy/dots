@@ -15,6 +15,18 @@ export DISABLE_GROWTHBOOK=1
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 export T3CODE_TELEMETRY_ENABLED=false # T3 Code desktop reads this via login-shell capture; restart app to apply
 
+# Home Manager session variables (standalone Linux + NixOS/nix-darwin when HM
+# doesn't manage zsh; guarded internally by __HM_SESS_VARS_SOURCED)
+for _hm_vars in \
+    "$HOME/.nix-profile/etc/profile.d/hm-session-vars.sh" \
+    "/etc/profiles/per-user/$USER/etc/profile.d/hm-session-vars.sh"; do
+    if [ -r "$_hm_vars" ]; then
+        source "$_hm_vars"
+        break
+    fi
+done
+unset _hm_vars
+
 # Homebrew (macOS) — placed after Nix profiles so brew transitive deps
 # (python, ffmpeg, openssl, etc.) don't shadow Nix-managed CLIs, while still
 # outranking /usr/bin.
