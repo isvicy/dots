@@ -28,8 +28,7 @@ specific string will come out.
 
 ## Workflow
 
-Run everything on the host being migrated, from `~`. If the skill is not
-present there, copy `scripts/relocate.sh` over (it is self-contained).
+Run everything on the host being migrated, from `~`. If invoked from a T3/recode agent whose cwd is inside a tree being moved, do not run the move from that session — run from an external host shell. If the skill is not present there, copy `scripts/relocate.sh` over (it is self-contained).
 
 1. **Plan.** Agree the maps with the user. Run the dry run and read every
    section: counts, tracked dotfiles that will change, exact-reference hints,
@@ -47,6 +46,7 @@ present there, copy `scripts/relocate.sh` over (it is self-contained).
    - Copy `~/.config/herdr/session.json` aside, then `herdr server stop` (it
      writes the session on the way out). Kill leftover plugin processes.
    - `claude daemon stop --any`, then its `bg-pty-host` / `bg-spare` leftovers.
+   - Stop any running **T3 Code server** holding `~/.t3/userdata/statev2.sqlite` or worktrees under `~/.t3/worktrees/`.
    - Services and jobs with a cwd in a moved tree (the preflight lists them).
      Before stopping a service, record how to restart it: `/proc/<pid>/cmdline`,
      `cwd`, where fd 1/2 point, listening ports (`ss -ltnp`).
@@ -97,7 +97,7 @@ present there, copy `scripts/relocate.sh` over (it is self-contained).
      `~/.claude/projects/<dir>/*.jsonl`) and `herdr pane run <pane> "claude
      --resume <id>"`.
    - Panes without a recorded session (codex): look the thread up by title in
-     `~/.codex/session_index.jsonl`, `herdr pane run <pane> "cdx resume <id>"`,
+     `~/.codex/session_index.jsonl`, `herdr pane run <pane> "codex resume <id>"`,
      skip the update prompt, and pick "Use current directory" when asked.
    - Claude background sessions stopped with the daemon resume with
      `claude --resume <id>`.

@@ -59,13 +59,13 @@ groups:
 Feature specs are VCS-agnostic; only the physical working dirs differ. Each feature records its backend as **`vcs: git | jj`** in frontmatter + index — **absent ⇒ `git`** (every pre-existing feature; no migration needed). New features on a `vcs: jj` repo are created jj-native.
 
 - **git** (legacy): existing features backed by `git worktree` under the bare repo. Still fully supported for `read`/`list`/`switch`/`update`/`done`/`archive` so history stays accessible. Once a repo is `vcs: jj`, **no new git features are created**.
-- **jj** (default going forward): a feature = a **`jj workspace`** in the repo's **dedicated jj clone** (`jj_repo`) — a *separate*, non-colocated clone, never the git bare, so the two never share refs.
+- **jj** (default going forward): a feature = a **`jj workspace`** in the repo's **dedicated jj clone** (`jj_repo`) — a *separate* clone, never sharing refs with the git bare.
 
 **jj clone layout** (mirrors the bare + worktrees layout):
 ```
 <jj_repo>/                     e.g. ~/repos/org/project.jj   (made via: jj git clone <gitlab-url> <jj_repo>/main)
-├── main/     ← the `default` workspace: holds the store, tracks the `main` bookmark, git-colocated
-└── <feat>/   ← one jj workspace per feature (jj-only dir, no .git), from `jj workspace add`
+├── main/     ← the `default` workspace: holds the store (`.jj/repo`), tracks the `main` bookmark, git-colocated (`.git`)
+└── <feat>/   ← one jj workspace per feature (jj-only dir, no `.git`), from `jj workspace add`
 ```
 `main/` is the primary/`default` workspace — its `.jj/repo` is the shared store that sibling workspaces point at, so **don't delete it**. Elsewhere, `main` means the **bookmark** (git branch), not a workspace.
 
@@ -132,29 +132,29 @@ Fields mirror frontmatter plus `name` (directory name), `vcs` (`git`|`jj`; absen
 
 ## Context Detection
 
-**Every subcommand** starts by detecting the current repo, group, and feature. The working dir is either a **git worktree** (`.git` present) or a **jj workspace** (`.jj` only, no `.git`):
+**Every subcommand** starts by detecting the current repo, group, and feature. Check jj first (since `<jj_repo>/main` is colocated and has both `.jj` and `.git`), then fall back to git:
 
 ```bash
-if GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)"; then
-  # GIT context: match GIT_COMMON_DIR against repos[*].bare → repo short name → group
-  BRANCH="$(git rev-parse --abbrev-ref HEAD)"        # feature key for git features
-  WORKTREE="$(git rev-parse --show-toplevel)"
-else
-  # JJ context: inside a jj workspace (no .git)
-  JJ_ROOT="$(jj root 2>/dev/null)"                    # e.g. <jj_repo>/<feat>
-  # repo   = match dirname("$JJ_ROOT") against repos[*].jj_repo
+if JJ_ROOT="$(jj root 2>/dev/null)"; then
+  # JJ context: match dirname("$JJ_ROOT") against repos[*].jj_repo (or "$JJ_ROOT" against repos[*].path)
   # FEATURE = basename("$JJ_ROOT")   (basename == "main" ⇒ default workspace = on trunk, no feature)
+  :
+elif GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)"; then
+  GIT_COMMON_ABS="$(realpath "$GIT_COMMON_DIR")"
+  WORKTREE="$(realpath "$(git rev-parse --show-toplevel)")"
+  # GIT context: match GIT_COMMON_ABS against repos[*].bare, OR match WORKTREE (or dirname of .git) against repos[*].path
+  BRANCH="$(git rev-parse --abbrev-ref HEAD)"        # feature key for git features
 fi
 ```
 
-Match against config to find the repo short name, then its group → `$GROUP`. The **feature key** is `$BRANCH` under git, or the workspace dir name (`basename $JJ_ROOT`) under jj.
+Match against config (expanding `~` on `bare`, `path`, and `jj_repo`) to find the repo short name, then its group → `$GROUP`. The **feature key** is `$BRANCH` under git, or the workspace dir name (`basename $JJ_ROOT`) under jj.
 
 **Resolving group repos**: read `groups[$GROUP].repos`; for each read `repos[<name>]` for its `bare`/`path`, `default_branch`, and (if present) `vcs: jj` + `jj_repo`. This tells `/track new` which repos are jj-native (create a `jj workspace`) vs git (create a `git worktree`), and tells `/track update`/`archive` where each feature's working dir is.
 
-**Auto-onboarding** (repo not in config): if `GIT_COMMON_DIR` doesn't match any config entry, auto-detect and offer to register. See `/track new` step 2.
+**Auto-onboarding** (repo not in config): if neither `JJ_ROOT` nor `GIT_COMMON_ABS`/`WORKTREE` matches any config entry, auto-detect and offer to register. See `/track new` step 2.
 
 ```bash
-GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"   # bare path (or .git for non-bare)
+GIT_COMMON_ABS="$(realpath "$(git rev-parse --git-common-dir)")" # bare path (or <repo>/.git for non-bare)
 DEFAULT_BRANCH="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|refs/remotes/origin/||')"
 REMOTE_URL="$(git remote get-url origin 2>/dev/null)" # derive short name from last path segment
 ```
@@ -313,7 +313,7 @@ Defaults to `/track list`.
 
    **If repo is not in config** (auto-onboarding):
    1. Auto-detect the current repo's properties (bare path, default branch, short name).
-   2. Scan **all working directories** in the session (primary + `/add-dir`). Auto-detect each; skip already-registered.
+   2. Scan **all working directories** in the session (primary + any additional workspace directories, e.g. via `/add-dir`). Auto-detect each; skip already-registered.
    3. Present and confirm:
       ```
       Detected repos not in config:
@@ -337,12 +337,14 @@ Defaults to `/track list`.
    - `<feat>` = the feature name (plain, no prefix). Record `<jj_repo>/<feat>` as this repo's `worktree` in frontmatter.
    - Work is branchless; a bookmark named `<feat>` is created only at push / `/track done`.
    - No same-name guardrail needed — the jj clone shares no refs with the git bare.
-   - **Share memory** — a jj workspace has no `.git`, so Claude Code keys its memory by the workspace path and would start blank. Symlink it to the repo's shared memory (the git `bare`'s `memory/`) so prior learnings carry over. `$BARE` = `repos[r].bare`, `$WSDIR` = `<jj_repo>/<feat>` (absolute; expand `~`):
+   - **Share Claude Code memory (optional — Claude Code only, skip if `~/.claude/projects` is absent or another harness is used)** — a jj workspace has no `.git`, so Claude Code keys its memory by the workspace path and would start blank. Symlink it to the repo's shared memory (the git `bare`'s `memory/`) so prior learnings carry over. `$BARE` = `repos[r].bare`, `$WSDIR` = `<jj_repo>/<feat>` (absolute; expand `~`):
      ```bash
-     key() { printf '%s' "$1" | sed 's#[/.]#-#g'; }               # abs path → Claude Code project key
-     SHARED=~/.claude/projects/$(key "$BARE")/memory
-     WS=~/.claude/projects/$(key "$WSDIR"); mkdir -p "$WS"
-     { [ ! -e "$WS/memory" ] || [ -L "$WS/memory" ]; } && ln -sfn "$SHARED" "$WS/memory"
+     if [ -d ~/.claude/projects ] && [ -n "${BARE:-}" ]; then
+       key() { printf '%s' "$1" | sed 's#[/.]#-#g'; }               # abs path → Claude Code project key
+       SHARED=~/.claude/projects/$(key "$BARE")/memory
+       WS=~/.claude/projects/$(key "$WSDIR"); mkdir -p "$WS"
+       { [ ! -e "$WS/memory" ] || [ -L "$WS/memory" ]; } && ln -sfn "$SHARED" "$WS/memory"
+     fi
      ```
 
    **jj skeleton plan (default on)** — if the feature has a known plan (steps you/the user laid out), materialize it as a stack of empty jj changes; this *is* the jj-native plan and `/track update` reads progress from it:
@@ -425,11 +427,11 @@ Resolve the target like `/track switch` (no arg → current-branch feature; numb
 
 If not found: "Feature `<name>` not found." If no current-branch feature: "No tracked feature on branch `{BRANCH}`. Use `/track list`."
 
-### `/track update` — Record Work into the Spec
+### `/track update [N|name]` — Record Work into the Spec
 
 Writes the agent's OWN session file (no contention with other agents) and refreshes the shared Current State snapshot.
 
-1. **Detect feature from current branch**. If none: "No tracked feature on branch `{BRANCH}`. Use `/track list`."
+1. **Resolve target feature**: if `N|name` is given, resolve it like `/track switch` (lets you update cleanly even from `main` or another directory); if omitted, detect from the current branch / jj workspace. If none: "No tracked feature on branch `{BRANCH}`. Use `/track list` or pass `/track update <name>`."
 2. **If legacy layout** (no `sessions/`): you MAY initialize v2 in place — create `sessions/` + `archive.md`, and lift the existing inline "current state"-ish sections into a `## Current State` block at the top of `spec.md` (keep the old sections below for now). If the user hasn't asked to migrate, it is also fine to keep appending in legacy style — do not silently restructure a large legacy spec mid-crunch. Default: initialize v2 only for small/young legacy specs; leave large ones legacy and just append a dated section.
 3. **Gather context from ALL repos** in frontmatter, per the feature's `vcs`:
    - **jj**:
@@ -451,8 +453,8 @@ Writes the agent's OWN session file (no contention with other agents) and refres
 7. **Frontmatter**: set `description` to the ≤80-char one-liner from Current State if empty/stale; set `updated` to today; ensure `status: in-progress`.
 8. **Compaction check**: if `sessions/` has > 8 non-archived files OR active sessions total > ~12KB, run `/track compact` (or tell the user it is due). See `/track compact`.
 9. **Update index**: patch this feature's entry (`description`, `updated`, `layout`).
-10. **Memory check**: review work since last update; persist non-obvious lessons/gotchas/feedback to the project's `memory/` (see `MEMORY.md` index). Only what would prevent repeating mistakes.
-11. **Docs check**: if behavior/commands/components changed, update project docs (README/CLAUDE.md) or note what needs updating in the session's 教训.
+10. **Memory check (if the active harness uses project memory)**: review work since last update; persist non-obvious lessons/gotchas/feedback to the project's `memory/` (see `MEMORY.md` index). Only what would prevent repeating mistakes.
+11. **Docs check**: if behavior/commands/components changed, update project docs (`README`/`AGENTS.md`/`CLAUDE.md`) or note what needs updating in the session's 教训.
 12. Print a summary: session file written + Current State diff highlights.
 
 ### `/track compact` — Roll Up Old Sessions
@@ -465,7 +467,7 @@ Keeps the live spec bounded without losing history. Borrows recursive incrementa
    - durable decisions/constraints → `### Decisions` (dedupe by key)
    - unresolved TODOs / gotchas / pitfalls → `### Open Risks & TODOs` **verbatim (exempt from compaction)**
    - changed files → `### Key Files` (dedupe by repo|file)
-4. **Append a one-line digest** of each folded session to `archive.md`: `- SESSION N (date): <≤12-word conclusion>`. Then **move** the folded session file out of `sessions/` into `sessions/archive/` (or delete after confirming its digest+durable content landed). Sessions are not destroyed silently — the digest + the durable bits in Current State are their retained form.
+4. **Append a one-line digest** of each folded session to `archive.md`: `- SESSION N (date): <≤12-word conclusion>`. Then **move** the folded session file out of `sessions/` into `sessions/archive/` (**never delete** — full session files are valuable review records of how the feature evolved).
 5. Regenerate the Sessions TOC, update `updated`, patch index.
 
 **Retain verbatim vs compress** (cross-method consensus):
@@ -491,10 +493,12 @@ Catches drift between what the spec claims and what the code does (replaces the 
 3. Reconcile the actual diff and recorded actions against any **explicit user-stated** scope limits, non-goals, delivery constraints, or approval gates in Decisions. Check only constraints that were actually recorded; do not create a default contract during verification.
 4. Report three lists: **claimed done but no code evidence**, **code clearly done but unrecorded**, and **explicit constraint violations or missing evidence**. Do not edit the spec automatically — surface findings; the user/agent decides what to fix or record.
 
-### `/track done [N|name]` — Finish Feature
+### `/track done [N|name ...]` — Finish Feature
 
-1. **Resolve target** (no arg → current branch; N → indexed; name → direct).
-2. Read the feature's `## Current State` (v2) or full `spec.md` (legacy).
+Supports one or more targets (`N` or `name`). When multiple numbers are passed (e.g. `/track done 1 2 3`), resolve **all** indices once against the same recently printed `/track list` before mutating anything.
+
+1. **Resolve target(s)** (no arg → current branch/workspace; N → indexed; name → direct).
+2. Read the feature's `## Current State` (v2) or full `spec.md` (legacy). If `spec.md` lags behind actual repo/MR state (e.g. an open-TODO MR is already merged), check git/jj/GitLab to refresh the factual state before evaluating prechecks rather than blocking on stale spec text.
 3. **Explicit-constraint precheck (BLOCKING when constraints exist).** Re-read any user-stated scope limits, non-goals, delivery constraints, and approval gates recorded in Decisions. Reconcile the actual diff and recorded external actions against them. If a recorded constraint is violated or lacks evidence, stop and surface it. If none were recorded, do not invent a contract at finish time.
 4. **Output-surface precheck (BLOCKING).** Before flipping status, answer literally, in user-facing text:
 
@@ -502,7 +506,7 @@ Catches drift between what the spec claims and what the code does (replaces the 
 
    If the feature is framed in surface-level terms — "every reply", "all messages", "footer on X", "thread-id on every send" — run this audit. Grep every site producing that surface (e.g. all `Channel.send` / `sendFormatted` / `openReply` / `openProgress` / `sendDraft` / `edit` / `react` callers) and reconcile each against the spec's claimed coverage (`### Key Files` / Decisions / session implementation notes). If a path is missing, implement it now or add an explicit "Out of scope: <path> because <reason>" to `### Open Risks & TODOs`. If a path is claimed but its user-observable behavior has not been demonstrated end-to-end (test, fixture replay, or live verification), it is not done — fix it before step 5. Tiny single-file features may state "single-site change, no surface audit needed" and proceed. (Consider running `/track verify` first.)
 
-   Rationale: prevents shipping with fallback / non-canonical paths unfixed. See the `feedback-audit-output-surfaces` memory.
+   Rationale: prevents shipping with fallback / non-canonical paths unfixed.
 5. Set `status: finished`; `updated` = today.
 6. Write back.
 7. **Update index**: set `status: finished`, update `updated`.
@@ -517,11 +521,11 @@ Catches drift between what the spec claims and what the code does (replaces the 
 
 `finished_features.md` is a legacy archive kept for historical reference only; leave it unchanged.
 
-### `/track archive [N|name]` — Archive Feature
+### `/track archive [N|name ...]` — Archive Feature
 
-Soft-delete. Archived features are hidden from all lists but remain on disk. Use when exploring multiple design approaches — archive the ones not chosen.
+Soft-delete (also accept common typo `archieve`). Archived features are hidden from all lists but remain on disk. Use when exploring multiple design approaches — archive the ones not chosen. When multiple numbers are given (e.g. `/track archive 3 4 5`), resolve all numbers once against the same printed list before mutating; re-run `/track list` before issuing a second numbered batch.
 
-1. **Resolve target** (no arg → current branch; N → indexed; name → direct). If already archived: "Already archived." and stop.
+1. **Resolve target(s)** (no arg → current branch/workspace; N → indexed; name → direct). If already archived: "Already archived." and stop.
 2. Set `status: archived`; `updated` = today. Write back.
 3. **Update index**: `status: archived`, update `updated`.
 4. **Remove the working dir** for each repo, per `vcs`:
@@ -556,8 +560,8 @@ Requires an explicit name — no N-based resolution (archived features aren't nu
 
 1. List all directories in `$FEATURES_DIR` containing `spec.md`.
 2. For each, parse frontmatter; detect `layout` (`sessions/` present → `v2`, else `legacy`). Extract name, group, status, description, branch, **`vcs`** (frontmatter value, **absent ⇒ `git`**), repos (keys), created, updated.
-3. Missing `status`: infer from `finished_features.md` — name in a `## {Name} (completed …)` heading → `finished`, else `in-progress`. Write it back.
-4. Missing `description`: leave empty (next `/track update` fills it). If a v2 spec's description is a giant legacy digest, replace it with the ≤80-char one-liner from `## Current State`.
+3. Missing or non-canonical `status`: infer missing from `finished_features.md` (`## {Name} (completed …)` → `finished`, else `in-progress`); normalize `completed` → `finished`. Write back if changed.
+4. Missing or bloated `description`: leave empty if missing (next `/track update` fills it). If `description` exceeds 80 chars (e.g. a multi-KB legacy rolling digest), clamp the index entry (and frontmatter on v2) to a ≤80-char one-liner while keeping the `spec.md` body intact.
 5. Missing `created`: use `updated`. Write it back.
 6. Sort by `updated` desc. Write `.index.json`.
 7. Print: "Rebuilt index: N features (M in-progress, K finished, J archived; P v2, Q legacy)."
@@ -605,5 +609,6 @@ To migrate a specific legacy spec to v2 on request: split its newest-first sessi
 - **`## Current State` is the only rewritable block**, and only because it is a derived snapshot. `### Open Risks & TODOs` and Lessons are never compacted.
 - frontmatter `description` is ≤80 chars — never a rolling digest.
 - `.index.json` is auto-maintained — do not hand-edit. Run `/track reindex` if stale.
-- `/track list` numbers are ephemeral (current invocation only). Always show the list before using a number with `/track switch N`.
+- `/track list` numbers are ephemeral (current invocation only). Always show the list before using a number with `/track switch N`, and resolve multi-target batches against the same snapshot.
+- Keep feature directories clean review records (`spec.md`, `sessions/`, `archive.md`, design docs only) — put PoC code, scratch scripts, and comment dumps in `/tmp` or repo scratchpad.
 - Absolute working-dir paths in frontmatter (`worktree:` = git worktree or jj workspace dir) — no guessing. If config is missing, create `.config.yaml` via the auto-onboarding flow in `/track new`.

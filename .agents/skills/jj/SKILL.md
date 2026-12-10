@@ -41,23 +41,65 @@ metadata:
    `--use-destination-message`（不带会起编辑器合并描述，无 TTY 必挂死）。
    不用 `jj split -i` / `jj squash -i`（天然交互）。发现命令秒级无响应，
    查 `pgrep -fl 'jjdescription'` 杀掉后带 flag 重跑。
-2. **解冲突只用**：`jj new <冲突段>` → 编辑文件消掉 `<<<<<<<` 标记 →
+2. **`squash` 前必查父段**：jj 无 staging 区——`@` 本身就是工作提交。如果 `@`
+   已是当前分支 head 且 `@-` 在 `trunk()` / `immutable_heads()` 中，改动已经
+   在 `@` 里，**严禁再往 `main` / 已推送历史执行 `jj squash`**。
+3. **解冲突只用**：`jj new <冲突段>` → 编辑文件消掉 `<<<<<<<` 标记 →
    `jj squash --use-destination-message`（官方 FAQ 推荐姿势）。**不要
    `jj edit <带冲突的段>`**——FAQ 明确警告会直接改坏冲突标注而不自知。
    自底向上逐段解（`roots(trunk()..<tip> & conflicts())` 找最底的）。
-3. **fold 修正到祖先段，先 `jj absorb --from <change>`**：按「最后触碰这些
+4. **fold 修正到祖先段，先 `jj absorb --from <change>`**：按「最后触碰这些
    行的最近可变祖先」自动分发 hunk，歧义时保守留在源 change（事后
    `jj op show -p` 审一眼）。**整段合并**（两个 change 合成一个）才用
    `jj squash --from <src> --into <dst> --use-destination-message`。
-4. **每轮历史手术后三查**：
-   - `jj log | grep -ci divergent` 应为 0，非 0 就 abandon 无主版本
+5. **每轮历史手术后三查**：
+   - `jj log | rg -ci divergent` 应为 0，非 0 就 abandon 无主版本
      （`change_id(X) ~ bookmarks()` 列出来逐个确认后 `jj abandon <commit>`）；
    - `jj log -r 'trunk()..<tip> & conflicts()'` 应为空；
-   - 验证不只跑构建：构建**不覆盖** TS/MD/yaml——内容断言用 grep（关键行
+   - 验证不只跑构建：构建**不覆盖** TS/MD/yaml——内容断言用 `rg`（关键行
      在不在、禁词零残留、文件非空）。
-5. **脚本里判失败用 exit code**，不用「输出非空」（direnv/moon 的日志噪声
+6. **并发与 workspace 纪律**：不要让两个并发 agent 在同一 workspace 改写历史；
+   只读探查加 `--ignore-working-copy`；遇 `working copy is stale` 执行
+   `jj workspace update-stale`。在默认 `main` workspace 开工前先
+   `jj new 'trunk()' -m "…"`，避免长寿 `@` 把 `.moon/cache` 等产物快照进去。
+7. **脚本里判失败用 exit code**，不用「输出非空」（direnv/moon 的日志噪声
    必然非空）。批量远端写操作（GitLab API 等）用 python 驱动，不用
    bash 关联数组（macOS 自带 bash 3.2 没有 `declare -A`）。
+
+## 沙箱环境与提交身份（push 前必查）
+
+在 recode / T3 隔离沙箱下，`$HOME` 与 `$XDG_CONFIG_HOME` 指向 harness 目录，
+`jj` 读不到宿主机 `~/.config/jj/config.toml`（含工作仓邮箱条件配置），会导致
+提交缺少 author/committer，推送报 `Won't push commit ... since it has no author and/or committer set`：
+
+- **预防**：提交/改写/推送时显式恢复宿主机配置目录：
+  ```bash
+  REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  HOME="$REAL_HOME" XDG_CONFIG_HOME="$REAL_HOME/.config" jj ...
+  ```
+- **整栈一键补齐空 author/committer**：
+  ```bash
+  REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  HOME="$REAL_HOME" XDG_CONFIG_HOME="$REAL_HOME/.config" \
+    jj metaedit --update-author --force-rewrite -r 'trunk()..<bookmark>'
+  ```
+  - `--author` / `--update-author` / `--reset-author` 属于 **`jj metaedit`**，
+    不在 `jj describe` 上。
+  - 当 author 已被修好但 **committer 仍为空** 时，单独 `--update-author` 会打印
+    `Nothing changed.`，**必须加 `--force-rewrite`** 才会重写 committer。
+  - 若需临时覆写，TOML 字符串值须带内层双引号：
+    `--config 'user.name="name"' --config 'user.email="addr"'`。
+
+## Git 肌肉记忆对照（零幻觉）
+
+| Git 习惯 | jj 正确写法 | 常见报错陷阱 |
+|---|---|---|
+| `git show <c> -- <path>` | `jj diff -r <c> -- <path>` | `jj show` 不接受路径，报 `Revision '<path>' doesn't exist` |
+| `git show <c>:<path>` | `jj file show -r <c> <path>` | 歧义 change-id 会静默空输出，用 commit id |
+| `origin/main` | `main@origin` | 先 `jj bookmark list` / `jj git remote list` 确认是 `main` 还是 `master` |
+| `A^` / `git log -n 5` | `A-` / `jj log -n 5` | 无 `-l` 参数 |
+| `git merge-base A B` | `heads(::A & ::B)` | `common_ancestors()` / `fork_point()` 不存在 |
+| 按目录过滤 | `files(root:"dir")` | 路径**不带尾 `/`**；`file()` / `reverse()` / `recent()` 均不存在 |
 
 ## 常见任务配方
 
@@ -79,8 +121,8 @@ jj log -r 'roots(trunk()..<tip> & conflicts())'   # 找最底冲突段，从它�
 
 **推送**
 ```bash
-jj bookmark set <name> -r <commit>   # 书签先定位
-jj git push -b <name>                # sideways 移动可直接推（fetch 后）
+jj bookmark set <name> -r <commit>   # 遇 sideways/backwards 拒绝时，先 jj log -r <commit> 核实再加 --allow-backwards
+jj git push -b <name>                # 0.44+ 自动建远端新书签并跟踪——任何情况都不加 --allow-new
 ```
 远端被他人动过：先 `jj git fetch`，对照清楚再决定覆盖还是合并。
 
@@ -154,11 +196,13 @@ jj log -r 'immutable_heads().. & ~::working_copies()'   # 先看选择集再决�
   working copy stale，需 `jj workspace update-stale` 恢复。从别的
   workspace 清无关孤儿则不影响本 workspace。
   → 清理类 revset 一律用 `~::working_copies()` 圈保护集，不用 `~::@`。
+- **jj 0.44 显式推送新书签无需 `--allow-new`**（2026-10-22）：该参数会报 unexpected argument。先看本机 `jj git push --help`；`jj git push --bookmark <name>` 会自动创建并跟踪远端新书签。出处：本机 jj 0.44.0 帮助和 [官方 CLI reference](https://docs.jj-vcs.dev/latest/cli-reference/#jj-git-push)。
+- **公共祖先 revset 不使用 `common_ancestors()`**（2026-10-23）：本机 jj 0.44 会报该函数不存在。用 `heads(::A & ::B)` 选取 A、B 的最近公共祖先；先确认结果数量再用于 diff。出处：[官方 revset operators](https://docs.jj-vcs.dev/latest/revsets/#operators) 与本机复验。
 
-## 环境基线（2026-07-29 验证）
+## 环境基线（2026-12-10 验证）
 
-- jj **0.43.0**：`jj absorb` / `jj metaedit --update-change-id` 可用；
-  **`jj fixup` 不存在**。
+- jj **0.46.0**：`jj absorb` / `jj metaedit --update-author --force-rewrite` 可用；
+  **`jj fixup` 不存在**；`jj git push -b <name>` 自动建远端新书签（无需 `--allow-new`）。
 - 冲突标记形如 `<<<<<<< conflict 1 of 1` / `%%%%%%% diff from:` /
   `\\\\\\\ to:` / `+++++++ <change>` / `>>>>>>> ... ends`；
   消除标记即视为 resolved，再 squash 落盘。
@@ -172,7 +216,3 @@ jj log -r 'immutable_heads().. & ~::working_copies()'   # 先看选择集再决�
 - 社区：[Chris Krycho: megamerges 与 jj absorb](https://v5.chriskrycho.com/journal/jujutsu-megamerges-and-jj-absorb/) ·
   [André Arko: jj part 3 workflows](https://andre.arko.net/2025/10/12/jj-part-3-workflows/) ·
   [neugierig: Understanding jj bookmarks](https://neugierig.org/software/blog/2025/08/jj-bookmarks.html)
-
-- **jj 0.44 显式推送新书签无需 `--allow-new`**（2026-10-22）：该参数会报 unexpected argument。先看本机 `jj git push --help`；`jj git push --bookmark <name>` 会自动创建并跟踪远端新书签。出处：本机 jj 0.44.0 帮助和 [官方 CLI reference](https://docs.jj-vcs.dev/latest/cli-reference/#jj-git-push)。
-
-- **公共祖先 revset 不使用 `common_ancestors()`**（2026-10-23）：本机 jj 0.44 会报该函数不存在。用 `heads(::A & ::B)` 选取 A、B 的最近公共祖先；先确认结果数量再用于 diff。出处：[官方 revset operators](https://docs.jj-vcs.dev/latest/revsets/#operators) 与本机复验。

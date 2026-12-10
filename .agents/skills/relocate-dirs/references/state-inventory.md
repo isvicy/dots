@@ -36,6 +36,15 @@ new tool shows up on the host.
 | `~/.dots/.agents/**` | doc examples keep their paths | default `--skip`; this skill's own docs live there |
 | `target/`, `.direnv`, nix gcroots | rebuilt / re-evaluated on next use; old gcroots only affect GC | nothing to do |
 
+## Not yet handled by relocate.sh (manual check / follow-up)
+
+| State | Where | Notes |
+|---|---|---|
+| T3 Code state & worktrees | `~/.t3/userdata/statev2.sqlite` (`projection_projects.workspace_root`, `projection_threads.worktree_path`), `~/.t3/worktrees/*` | Stop T3 server before moving; run `git worktree repair` for `~/.t3/worktrees/*` and decide explicitly whether to rewrite DB paths offline or re-add projects |
+| recode harness homes | `~/.recode/harnesses/{agy,claude,codex}/home` | Hosts current T3 provider state, configs, and session files; check symlinks and project dirs after relocation |
+| Kimi Code sessions | `~/.kimi-code/sessions/wd_*` | Encodes working directory paths per session |
+| Nix user flake registry | `~/.config/nix/registry.json` | Records absolute paths to local flakes (distinct from nix gcroots); update entries if any flake path moved |
+
 ## Known ambiguities
 
 - Claude's project dir encoding is lossy: `~/repos/work-foo` and
