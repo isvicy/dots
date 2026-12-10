@@ -1,12 +1,40 @@
 #!/usr/bin/env bash
-# Bring ~/.agents/skills on this machine in line with the skill sources:
-# dots and the private skills repo in $AGENT_SKILLS_REPO (git, set in ~/.work.zsh), third-party skills listed in
-# ~/.agents/third-party-skills.txt, and lark-suite via lark-cli.
+# Sync ~/.agents/skills and ~/.agents/AGENTS.md from canonical sources, distribute
+# them to all local provider harnesses, and verify consistency.
+#
+# Usage:
+#   skills-sync                      Full sync (pull, link, CLI/third-party, distribute, check)
+#   skills-sync --no-pull            Skip git pull; sync local trees, distribute, and check
+#   skills-sync --check              Read-only verification across all detected providers
+#   skills-sync --update-third-party Also run `npx skills update -g -y`
 set -euo pipefail
+
+no_pull=0
+check_only=0
+update_third_party=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-pull) no_pull=1 ;;
+    --check) check_only=1 ;;
+    --update-third-party) update_third_party=1 ;;
+    -h|--help)
+      sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "skills-sync: unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+export PATH="$HOME/.local/bin:$PATH"
 
 dots="${DOTS_DIR:-$HOME/.dots}"
 work="${AGENT_SKILLS_REPO:-}"
-dest="$HOME/.agents/skills"
+agents_dir="$HOME/.agents"
+dest="$agents_dir/skills"
+canonical_agents_md="$agents_dir/AGENTS.md"
 manifest="$dots/.agents/third-party-skills.txt"
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -19,11 +47,255 @@ pull() {
   echo "$repo @ $(git -C "$repo" log -1 --format='%h %s')"
 }
 
-step "pull"
-pull "$dots"
-[[ -n $work ]] && pull "$work"
+sync_skills_dir() {
+  local target_dir=$1
+  local preserve_system=${2:-0}
+  mkdir -p "$target_dir"
 
-step "link"
+  # Remove stale/dangling links and previously managed links into ~/.agents/skills
+  local entry target
+  for entry in "$target_dir"/* "$target_dir"/.[!.]*; do
+    [[ -e $entry || -L $entry ]] || continue
+    local base
+    base="$(basename "$entry")"
+    if [[ $preserve_system -eq 1 && $base == ".system" ]]; then
+      continue
+    fi
+    if [[ -L $entry ]]; then
+      target="$(readlink "$entry")"
+      if [[ ! -e $entry ]] || [[ $target == "$dest/"* ]] || [[ $target == *"/.agents/skills/"* ]]; then
+        if [[ ! -f "$dest/$base/SKILL.md" ]]; then
+          rm -f -- "$entry"
+        fi
+      fi
+    fi
+  done
+
+  # Link every valid canonical skill directory (must contain SKILL.md)
+  local count=0
+  for entry in "$dest"/*; do
+    [[ -d $entry && -f "$entry/SKILL.md" ]] || continue
+    local base
+    base="$(basename "$entry")"
+    [[ $base == .* ]] && continue
+    local link_path="$target_dir/$base"
+    if [[ -d $link_path && ! -L $link_path ]]; then
+      echo "warn: real directory at $link_path shadows canonical skill; skipping" >&2
+      continue
+    fi
+    ln -sfn "$dest/$base" "$link_path"
+    count=$((count + 1))
+  done
+  echo "synced $count skills -> $target_dir"
+}
+
+link_instruction() {
+  local target_file=$1
+  mkdir -p "$(dirname "$target_file")"
+  if [[ -f $target_file && ! -L $target_file ]]; then
+    if cmp -s "$canonical_agents_md" "$target_file"; then
+      rm -f -- "$target_file"
+    else
+      echo "warn: real file at $target_file differs from $canonical_agents_md; skipping" >&2
+      return 1
+    fi
+  fi
+  ln -sfn "$canonical_agents_md" "$target_file"
+  echo "linked instruction -> $target_file"
+}
+
+run_check() {
+  python3 - "$HOME" <<'PY'
+import hashlib, os, re, sys
+
+HOME = sys.argv[1]
+AGENTS_DIR = os.path.join(HOME, ".agents")
+CANONICAL_MD = os.path.join(AGENTS_DIR, "AGENTS.md")
+CANONICAL_SKILLS = os.path.join(AGENTS_DIR, "skills")
+MAX_RULE_BYTES = 24_000
+
+errors = []
+warnings = []
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+def parse_frontmatter(md_path):
+    with open(md_path, "r", encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    m = re.match(r"^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)", text)
+    if not m:
+        return None, None
+    fm = m.group(1)
+    nm = re.search(r"(?m)^name:[ \t]*(.*)$", fm)
+    name = nm.group(1).strip().strip("\"'") if nm else None
+    has_desc = bool(re.search(r"(?m)^description:[ \t]*\S", fm))
+    return name, has_desc
+
+# 1. Verify canonical AGENTS.md
+if not os.path.isfile(CANONICAL_MD):
+    errors.append(f"canonical AGENTS.md missing: {CANONICAL_MD}")
+    canon_real = canon_sha = None
+    canon_bytes = 0
+else:
+    canon_real = os.path.realpath(CANONICAL_MD)
+    canon_sha = sha256_file(CANONICAL_MD)
+    canon_bytes = os.path.getsize(canon_real)
+    if canon_bytes == 0:
+        errors.append("canonical AGENTS.md is empty")
+    elif canon_bytes > MAX_RULE_BYTES:
+        errors.append(f"canonical AGENTS.md is {canon_bytes} bytes (> {MAX_RULE_BYTES} Antigravity limit)")
+    elif canon_bytes > 20_000:
+        warnings.append(f"canonical AGENTS.md is {canon_bytes} bytes (approaching {MAX_RULE_BYTES} limit)")
+
+# 2. Verify canonical ~/.agents/skills/
+canonical_skills = set()
+if not os.path.isdir(CANONICAL_SKILLS):
+    errors.append(f"canonical skills dir missing: {CANONICAL_SKILLS}")
+else:
+    for entry in sorted(os.listdir(CANONICAL_SKILLS)):
+        full = os.path.join(CANONICAL_SKILLS, entry)
+        if os.path.islink(full) and not os.path.exists(full):
+            errors.append(f"dangling symlink in canonical skills: {full}")
+            continue
+        if entry.startswith(".") or not os.path.isdir(full) or not os.path.isfile(os.path.join(full, "SKILL.md")):
+            errors.append(f"non-skill entry in canonical skills: {full}")
+            continue
+        name, has_desc = parse_frontmatter(os.path.join(full, "SKILL.md"))
+        if not name or name != entry:
+            errors.append(f"skill frontmatter name mismatch for {entry}: got {name!r}")
+        if not has_desc:
+            errors.append(f"skill missing description: {entry}")
+        canonical_skills.add(entry)
+
+def list_user_skills(dir_path, ignore=()):
+    found = set()
+    bad = []
+    if not os.path.isdir(dir_path):
+        return None, [f"missing directory: {dir_path}"]
+    for entry in sorted(os.listdir(dir_path)):
+        if entry in ignore:
+            continue
+        full = os.path.join(dir_path, entry)
+        if os.path.islink(full) and not os.path.exists(full):
+            bad.append(f"dangling link: {full}")
+            continue
+        if os.path.isdir(full) and os.path.isfile(os.path.join(full, "SKILL.md")):
+            found.add(entry)
+        else:
+            bad.append(f"unexpected entry: {full}")
+    return found, bad
+
+def check_provider(label, instr_path, skills_dir, ignore_skills=(), forbid_instr=None, forbid_dup_skills_dir=None):
+    status_instr = "ok"
+    if forbid_instr is not None:
+        if os.path.lexists(forbid_instr):
+            errors.append(f"[{label}] duplicate instruction file must not exist: {forbid_instr}")
+            status_instr = "DUP"
+        elif canon_real is None:
+            status_instr = "FAIL"
+    else:
+        if not os.path.isfile(instr_path):
+            errors.append(f"[{label}] missing instruction file: {instr_path}")
+            status_instr = "MISSING"
+        elif canon_real and (os.path.realpath(instr_path) != canon_real or sha256_file(instr_path) != canon_sha):
+            errors.append(f"[{label}] instruction mismatch: {instr_path} -> {os.path.realpath(instr_path)}")
+            status_instr = "DRIFT"
+
+    found, bad = list_user_skills(skills_dir, ignore=ignore_skills)
+    for b in bad:
+        errors.append(f"[{label}] {b}")
+    if found is None:
+        status_skills = "MISSING"
+    else:
+        missing = sorted(canonical_skills - found)
+        extra = sorted(found - canonical_skills)
+        if missing:
+            errors.append(f"[{label}] missing skills ({len(missing)}): {', '.join(missing[:10])}")
+        if extra:
+            errors.append(f"[{label}] extra skills ({len(extra)}): {', '.join(extra[:10])}")
+        if forbid_dup_skills_dir and os.path.isdir(forbid_dup_skills_dir):
+            dups = sorted(e for e in os.listdir(forbid_dup_skills_dir) if e in canonical_skills)
+            if dups:
+                errors.append(f"[{label}] duplicate skills in {forbid_dup_skills_dir}: {', '.join(dups)}")
+        status_skills = f"{len(found)}/{len(canonical_skills)}" if not missing and not extra and not bad else f"DIFF({len(found)}/{len(canonical_skills)})"
+    print(f"  {label:20s} | instructions: {status_instr:7s} | skills: {status_skills}")
+
+print(f"Canonical AGENTS.md : {canon_bytes} bytes, sha256={canon_sha[:12] if canon_sha else 'N/A'}")
+print(f"Canonical skills    : {len(canonical_skills)}")
+print("Provider verification:")
+
+if os.path.isdir(os.path.join(HOME, ".recode/harnesses/claude/home")):
+    check_provider(
+        "claudeAgent",
+        os.path.join(HOME, ".recode/harnesses/claude/home/CLAUDE.md"),
+        os.path.join(HOME, ".recode/harnesses/claude/home/skills"),
+    )
+
+if os.path.isdir(os.path.join(HOME, ".recode/harnesses/codex/home")):
+    check_provider(
+        "codex",
+        os.path.join(HOME, ".recode/harnesses/codex/home/AGENTS.md"),
+        os.path.join(HOME, ".recode/harnesses/codex/home/skills"),
+        ignore_skills=(".system",),
+    )
+
+check_provider(
+    "antigravity (T3 UI)",
+    os.path.join(HOME, ".gemini/config/AGENTS.md"),
+    os.path.join(HOME, ".gemini/config/skills"),
+)
+
+if os.path.isdir(os.path.join(HOME, ".recode/harnesses/agy/home")):
+    check_provider(
+        "antigravity (agy)",
+        os.path.join(HOME, ".recode/harnesses/agy/home/.gemini/config/AGENTS.md"),
+        os.path.join(HOME, ".recode/harnesses/agy/home/.gemini/config/skills"),
+    )
+
+if os.path.isdir(os.path.join(HOME, ".pi/agent")):
+    check_provider(
+        "pi",
+        os.path.join(HOME, ".pi/agent/AGENTS.md"),
+        os.path.join(HOME, ".pi/agent/skills"),
+    )
+
+if os.path.isdir(os.path.join(HOME, ".kimi-code")):
+    check_provider(
+        "kimi-code",
+        CANONICAL_MD,
+        CANONICAL_SKILLS,
+        forbid_instr=os.path.join(HOME, ".kimi-code/AGENTS.md"),
+        forbid_dup_skills_dir=os.path.join(HOME, ".kimi-code/skills"),
+    )
+
+for w in warnings:
+    print(f"WARN: {w}", file=sys.stderr)
+if errors:
+    print("\nFAILURES:", file=sys.stderr)
+    for e in errors:
+        print(f"  - {e}", file=sys.stderr)
+    sys.exit(1)
+print("OK: all detected providers match canonical instructions and skills.")
+PY
+}
+
+if [[ $check_only -eq 1 ]]; then
+  step "check"
+  run_check
+  exit 0
+fi
+
+if [[ $no_pull -eq 0 ]]; then
+  step "pull"
+  pull "$dots"
+  [[ -n $work ]] && pull "$work"
+fi
+
+step "link canonical sources"
 make -C "$dots" link >/dev/null && echo "stow: ok"
 if [[ -n $work && -x $work/link.sh ]]; then "$work/link.sh"; fi
 
@@ -33,17 +305,21 @@ while IFS= read -r -d '' link; do
 done < <(find "$dest" -maxdepth 1 -type l -print0)
 
 step "third-party skills"
-while read -r source name; do
+while read -r -u 3 source name; do
   [[ -z ${source:-} || $source == \#* ]] && continue
   if [[ -e $dest/$name ]]; then
     echo "present: $name"
   else
-    npx -y skills add "$source" -s "$name" -g -y >/dev/null && echo "installed: $name"
+    # Target kimi-code-cli so npx skills populates ~/.agents/skills directly without spraying other harnesses.
+    (cd "$HOME" && npx -y skills add "$source" -s "$name" -a kimi-code-cli -g -y </dev/null >/dev/null) && echo "installed: $name"
   fi
-done <"$manifest"
+done 3<"$manifest"
+if [[ $update_third_party -eq 1 ]]; then
+  (cd "$HOME" && npx -y skills update -g -y)
+fi
 
 step "lark-suite"
-if ! command -v lark-cli >/dev/null; then
+if ! command -v lark-cli >/dev/null 2>&1; then
   echo "lark-cli not on PATH; install with: npx @larksuite/cli@latest install"
 elif [[ -e $dest/lark-suite ]]; then
   echo "present: lark-suite (update with: lark-cli update)"
@@ -51,3 +327,62 @@ else
   # `lark-cli install` would add the split lark-* skills; the suite layout replaces them.
   lark-cli update --skills-layout suite --json >/dev/null && echo "installed: lark-suite"
 fi
+
+step "distribute to providers"
+if [[ -d "$HOME/.recode/harnesses/claude/home" ]]; then
+  link_instruction "$HOME/.recode/harnesses/claude/home/CLAUDE.md"
+  sync_skills_dir "$HOME/.recode/harnesses/claude/home/skills" 0
+fi
+
+if [[ -d "$HOME/.recode/harnesses/codex/home" ]]; then
+  link_instruction "$HOME/.recode/harnesses/codex/home/AGENTS.md"
+  sync_skills_dir "$HOME/.recode/harnesses/codex/home/skills" 1
+fi
+
+# Host ~/.gemini/config is scanned by T3 Code's AntigravitySkills.ts for the `$` menu.
+link_instruction "$HOME/.gemini/config/AGENTS.md"
+sync_skills_dir "$HOME/.gemini/config/skills" 0
+
+if [[ -d "$HOME/.recode/harnesses/agy/home" ]]; then
+  link_instruction "$HOME/.recode/harnesses/agy/home/.gemini/config/AGENTS.md"
+  agy_skills="$HOME/.recode/harnesses/agy/home/.gemini/config/skills"
+  mkdir -p "$(dirname "$agy_skills")"
+  if [[ -d $agy_skills && ! -L $agy_skills ]]; then
+    # Replace directory containing only symlinks (or empty) with a symlink to ~/.gemini/config/skills.
+    if ! find "$agy_skills" -mindepth 1 -not -type l | grep -q .; then
+      rm -rf -- "$agy_skills"
+    fi
+  fi
+  if [[ ! -e $agy_skills || -L $agy_skills ]]; then
+    ln -sfn "$HOME/.gemini/config/skills" "$agy_skills"
+    echo "linked skills dir -> $agy_skills"
+  else
+    sync_skills_dir "$agy_skills" 0
+  fi
+  # Keep local fonts and diagram-design profiles visible inside recode agy's isolated HOME.
+  if [[ -e "$HOME/.local/share/fonts" ]]; then
+    agy_fonts="$HOME/.recode/harnesses/agy/home/.local/share/fonts"
+    mkdir -p "$(dirname "$agy_fonts")"
+    if [[ ! -e $agy_fonts || -L $agy_fonts ]]; then
+      ln -sfn "$HOME/.local/share/fonts" "$agy_fonts"
+    fi
+  fi
+  if [[ -e "$HOME/.diagram-design" ]]; then
+    agy_dd="$HOME/.recode/harnesses/agy/home/.diagram-design"
+    if [[ ! -e $agy_dd || -L $agy_dd ]]; then
+      ln -sfn "$HOME/.diagram-design" "$agy_dd"
+    fi
+  fi
+fi
+
+if [[ -d "$HOME/.codex" ]]; then
+  link_instruction "$HOME/.codex/AGENTS.md"
+fi
+
+if [[ -d "$HOME/.pi/agent" ]]; then
+  link_instruction "$HOME/.pi/agent/AGENTS.md"
+  sync_skills_dir "$HOME/.pi/agent/skills" 0
+fi
+
+step "check"
+run_check

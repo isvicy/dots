@@ -1,4 +1,4 @@
 # Third-party skills restored by skills-sync: <source> <skill-name>
-# <source> is anything `npx skills add` accepts. lark-suite is handled separately via lark-cli.
-tw93/Kami kami
-ogulcancelik/herdr herdr
+# <source> is anything `npx skills add` accepts. CLI-managed skills (e.g. lark-suite) are handled via their CLIs.
+vercel-labs/agent-browser agent-browser
+cathrynlavery/diagram-design diagram-design
