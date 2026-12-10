@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Create a jj workspace or git worktree and symlink ignored local files over.
+# Usage: mkws <dir> [jj workspace add / git worktree add args...]
+set -uo pipefail
+
+carry=(AGENTS.local.md CLAUDE.local.md .envrc)
+dst="${1:-}"
+if [[ -z "$dst" ]]; then
+  echo "usage: mkws <dir> [jj workspace add / git worktree add args...]" >&2
+  exit 2
+fi
+shift
+
+if jj workspace root >/dev/null 2>&1; then
+  vcs=jj
+  src="$(jj workspace root)"
+  jj workspace add "$dst" "$@" || exit $?
+else
+  vcs=git
+  src="$(git rev-parse --show-toplevel)" || exit $?
+  git worktree add "$dst" "$@" || exit $?
+fi
+
+for f in "${carry[@]}"; do
+  [[ -e "$src/$f" && ! -e "$dst/$f" ]] || continue
+  ln -s "$src/$f" "$dst/$f" || continue
+  # Only ignored paths may be carried — a symlink the VCS picks up would get
+  # committed into a shared repo. .envrc is the usual offender.
+  if [[ "$vcs" == jj ]]; then
+    visible="$(cd "$dst" && jj diff --name-only 2>/dev/null | rg -xF -- "$f" || true)"
+  else
+    visible="$(git -C "$dst" status --porcelain --untracked-files=all -- "$f" 2>/dev/null || true)"
+  fi
+  if [[ -n "$visible" ]]; then
+    rm -f "$dst/$f"
+    echo "skipped $f: not ignored here, the symlink would get committed" >&2
+  else
+    echo "carried $f"
+  fi
+done
+
+if [[ -e "$dst/.envrc" ]] && command -v direnv >/dev/null 2>&1; then
+  (cd "$dst" && direnv allow) && echo "direnv allow $dst"
+fi

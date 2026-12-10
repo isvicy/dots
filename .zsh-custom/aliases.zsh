@@ -443,55 +443,8 @@ mdignore() {
   print "  run 'sudo mdutil -E /' to make Spotlight drop them from the index now"
 }
 
-# jj has no hook system, so workspace creation has to be wrapped. git worktree
-# add does fire post-checkout, but one command for both beats two mechanisms.
-# Destination comes first; everything after it is passed through, which both
-# `jj workspace add` and `git worktree add` accept.
-# Kept self-contained: Claude Code's shell snapshot drops `_`-prefixed functions
-# and global arrays, so helpers defined outside would be missing for agents.
-mkws() {
-  # Deliberately ignored files that every workspace still wants, symlinked so one
-  # edit reaches all of them. AGENTS.override.md is absent: _agents_sync
-  # regenerates it per workspace, and writing through a symlink would clobber the
-  # source worktree's.
-  local -a carry=(AGENTS.local.md CLAUDE.local.md .envrc)
-  local dst=$1 src vcs f visible
-  if [[ -z $dst ]]; then
-    print -u2 "usage: mkws <dir> [jj workspace add / git worktree add args...]"
-    return 2
-  fi
-  shift
-  if jj workspace root >/dev/null 2>&1; then
-    vcs=jj src=$(jj workspace root)
-    jj workspace add "$dst" "$@" || return
-  else
-    vcs=git src=$(git rev-parse --show-toplevel) || return
-    git worktree add "$dst" "$@" || return
-  fi
-
-  for f in $carry; do
-    [[ -e $src/$f && ! -e $dst/$f ]] || continue
-    ln -s "$src/$f" "$dst/$f" || continue
-    # Only ignored paths may be carried — a symlink the VCS picks up would get
-    # committed into a shared repo. .envrc is the usual offender: ignored in most
-    # repos but committed in some.
-    if [[ $vcs == jj ]]; then
-      visible=$(cd "$dst" && jj diff --name-only 2>/dev/null | grep -xF -- "$f")
-    else
-      visible=$(git -C "$dst" status --porcelain --untracked-files=all -- "$f" 2>/dev/null)
-    fi
-    if [[ -n $visible ]]; then
-      rm -f "$dst/$f"
-      print -u2 "skipped $f: not ignored here, the symlink would get committed"
-    else
-      print "carried $f"
-    fi
-  done
-  if [[ -e $dst/.envrc ]] && (( $+commands[direnv] )); then
-    (cd "$dst" && direnv allow) && print "direnv allow $dst"
-  fi
-  return 0
-}
+# mkws lives in ~/.local/bin/mkws so both interactive shells and non-interactive
+# agent shells (bash/sh/zsh) can invoke it directly.
 
 jjwsrm() {
   local ws dir
