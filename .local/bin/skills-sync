@@ -286,6 +286,10 @@ PY
 if [[ $check_only -eq 1 ]]; then
   step "check"
   run_check
+  if command -v agent-ctx >/dev/null 2>&1; then
+    step "agent-ctx check"
+    agent-ctx check
+  fi
   exit 0
 fi
 
@@ -386,3 +390,7 @@ fi
 
 step "check"
 run_check
+if command -v agent-ctx >/dev/null 2>&1; then
+  step "agent-ctx check"
+  agent-ctx check
+fi

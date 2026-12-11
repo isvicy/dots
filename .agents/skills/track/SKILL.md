@@ -510,8 +510,11 @@ Supports one or more targets (`N` or `name`). When multiple numbers are passed (
 5. Set `status: finished`; `updated` = today.
 6. Write back.
 7. **Update index**: set `status: finished`, update `updated`.
-8. Feature directory stays intact (browsable archive).
-9. Print:
+8. **Optional context harvest (when `~/.agents/context/` exists)**:
+   - Ask one short question: *"Was there any late-discovered blind spot worth recording as a case in `~/.agents/context/arsenal/`?"* If yes, append one concise case pointer (do not add a new weapon without ≥2 real incidents; promote to an invariant once 3 similar cases accumulate).
+   - If this feature updates or adds a long-lived user-facing capability tracked in `~/.agents/context/projects/<group>/feature-map/`, propose a focused diff (behavior, `Setup & Driving + Proof`, `Gotchas`, `last_verified`) and apply only after user confirmation.
+9. Feature directory stays intact (browsable archive).
+10. Print:
    ```
    Finished: auth-refactor (group: main)
    Spec retained at ~/.agents/.features/auth-refactor/
